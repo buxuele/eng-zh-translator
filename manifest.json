@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "整页英译中",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "像谷歌翻译一样整页翻译，跟随滚动流式翻译，先看先译，支持动态内容与译文缓存。",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -11,7 +11,8 @@
     "scripting"
   ],
   "host_permissions": [
-    "https://api.groq.com/*",
+    "https://openrouter.ai/*",
+    "https://integrate.api.nvidia.com/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
@@ -51,7 +52,6 @@
       "js": [
         "src/content/protocol.js",
         "src/content/collect.js",
-        "src/content/ui.js",
         "src/content/engine.js",
         "src/content/main.js"
       ],

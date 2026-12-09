@@ -1,10 +1,26 @@
 export const PROMPT_VERSION = "v1";
-export const CACHE_VERSION = "v1";
+export const CACHE_VERSION = "v2";
+
+export const ENDPOINT_DEFAULTS = [
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    models: ["nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free"],
+  },
+  {
+    id: "nvidia",
+    label: "NVIDIA NIM",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    models: ["nvidia/nemotron-3.5-super-vl-120b-a12b"],
+  },
+];
 
 export const DEFAULTS = {
+  endpoints: ENDPOINT_DEFAULTS,
   apiKey: "",
-  baseUrl: "https://api.groq.com/openai/v1",
-  model: "openai/gpt-oss-120b",
+  baseUrl: "",
+  model: "",
   targetLang: "简体中文",
   mode: "scroll",
   idleFill: "auto",
@@ -17,22 +33,15 @@ export const DEFAULTS = {
   temperature: 1,
   topP: 1,
   maxTokens: 4096,
-  reasoningEffort: "low",
+  reasoning: "off",
   cacheLimit: 8000,
   cacheMaxMB: 4,
   cacheTtlDays: 30,
   blacklist: [],
   autoTranslateHosts: [],
   scope: "all",
-  hoverOriginal: true,
   flashHighlight: true,
 };
-
-export const MODEL_PRESETS = [
-  { id: "quality", label: "质量优先", model: "openai/gpt-oss-120b" },
-  { id: "fast", label: "速度优先", model: "openai/gpt-oss-20b" },
-  { id: "custom", label: "自定义模型", model: "" },
-];
 
 export const LANGS = [
   { id: "简体中文", label: "简体中文" },
@@ -147,8 +156,48 @@ export function buildUserMessage(segments) {
   return segments.map((s, i) => `${i}\t${s}`).join("\n");
 }
 
-export function cacheKeyFor(text, lang, model) {
-  return `${CACHE_VERSION}|${lang}|${model}|${fnv1a(text)}|${text.length}`;
+export function cacheKeyFor(text, lang) {
+  return `${CACHE_VERSION}|${lang}|${fnv1a(text)}|${text.length}`;
+}
+
+// 把设置展开成有序请求目标：先按服务商，再按该服务商的模型顺序。
+export function buildTargets(settings) {
+  // 旧版单接口配置优先，保证已有自定义端点与测试夹具继续可用。
+  if (settings.apiKey && settings.baseUrl && settings.model) {
+    return [{
+      id: "custom",
+      label: "自定义",
+      baseUrl: String(settings.baseUrl).replace(/\/+$/, ""),
+      apiKey: String(settings.apiKey),
+      model: String(settings.model),
+    }];
+  }
+  const endpoints = Array.isArray(settings.endpoints) && settings.endpoints.length ? settings.endpoints : [];
+  const targets = [];
+  for (const endpoint of endpoints) {
+    if (!endpoint || !endpoint.baseUrl) continue;
+    const models = (Array.isArray(endpoint.models) ? endpoint.models : []).map((m) => String(m || "").trim()).filter(Boolean);
+    for (const model of models) {
+      targets.push({
+        id: endpoint.id || endpoint.baseUrl,
+        label: endpoint.label || endpoint.id || endpoint.baseUrl,
+        baseUrl: String(endpoint.baseUrl).replace(/\/+$/, ""),
+        apiKey: String(endpoint.apiKey || ""),
+        model,
+      });
+    }
+  }
+  return targets;
+}
+
+// 各家兼容层差异：OpenRouter 用 reasoning 对象，NVIDIA 只认标准 OpenAI 字段。
+export function requestExtras(target, settings) {
+  const reasoning = settings.reasoning || "off";
+  if (/openrouter\.ai/i.test(target.baseUrl)) {
+    if (reasoning === "off" || reasoning === "none") return { reasoning: { enabled: false } };
+    return { reasoning: { effort: reasoning } };
+  }
+  return {};
 }
 
 function fnv1a(str) {

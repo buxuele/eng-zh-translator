@@ -16,7 +16,11 @@ const env = Object.fromEntries(
 );
 fs.writeFileSync(
   path.join(ROOT, "src", "dev_config.json"),
-  JSON.stringify({ _note: "端到端测试生成", apiKey: env.GROQ_API_KEY }, null, 2) + "\n",
+  JSON.stringify(
+    { _note: "测试生成", openrouterApiKey: env.OPENROUTER_API_KEY || "", nvidiaApiKey: env.NVIDIA_API_KEY || "" },
+    null,
+    2,
+  ) + "\n",
 );
 fs.rmSync(path.join(ROOT, ".real_profile"), { recursive: true, force: true });
 fs.mkdirSync(SHOT_DIR, { recursive: true });
@@ -56,7 +60,7 @@ await popup.goto(`chrome-extension://${extId}/src/popup.html`);
 await popup.waitForTimeout(600);
 await popup.screenshot({ path: path.join(SHOT_DIR, "06-弹窗未开始.png") });
 const keyState = await popup.textContent("#keyState");
-check("弹窗读取到密钥状态", /密钥已配置/.test(keyState), keyState);
+check("弹窗读取到密钥状态", /已配置/.test(keyState) && /nemotron|lightning|tinsel/.test(keyState), keyState);
 
 const options = await ctx.newPage();
 await options.goto(`chrome-extension://${extId}/src/options.html`);
@@ -68,7 +72,7 @@ for (let i = 0; i < 60; i++) {
   testResult = await options.textContent("#testResult");
   if (!testResult.includes("正在请求")) break;
 }
-check("设置页连接测试走真实接口", /成功，用时 \d+ 毫秒/.test(testResult), testResult.slice(0, 90));
+check("设置页连接测试走真实接口", /成功，.+，用时 \d+ 毫秒/.test(testResult), testResult.slice(0, 110));
 await options.screenshot({ path: path.join(SHOT_DIR, "07-设置页.png"), fullPage: true });
 
 await page.bringToFront();

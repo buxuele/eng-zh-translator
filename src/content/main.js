@@ -2,12 +2,9 @@
   if (window.top !== window) return;
 
   let engine = null;
-  let ui = null;
   let settings = null;
-  let tipTimer = null;
 
   function boot() {
-    ui = window.EZ.ui.create();
     engine = window.EZ.createEngine(() => {});
     engine.loadSettings().then(maybeAutoTranslate);
   }
@@ -21,7 +18,11 @@
         const domain = String(item || "").trim().toLowerCase().replace(/^\*\./, "");
         return domain && (host === domain || host.endsWith("." + domain));
       });
-      if (hit && settings.apiKey) engine.start({ auto: true });
+      if (!hit) return;
+      // 密钥可能只存在于 .env 注入的运行时兜底里，内容脚本看不到，问一次后台。
+      chrome.runtime.sendMessage({ t: "READY" }, (res) => {
+        if (res && res.ok) engine.start({ auto: true });
+      });
     });
   }
 
@@ -39,30 +40,6 @@
     }
     engine.start({ force: true });
   }
-
-  document.addEventListener("scroll", () => {
-    if (!engine) return;
-    ui.hide();
-  }, { passive: true, capture: true });
-
-  document.addEventListener("mouseover", (event) => {
-    if (!engine || !settings || settings.hoverOriginal === false) return;
-    const target = event.target;
-    if (!target || !target.closest) return;
-    if (target.closest("[data-ez]")) return;
-    if (tipTimer) clearTimeout(tipTimer);
-    tipTimer = setTimeout(() => {
-      const info = engine.lookupOriginal(target);
-      if (info) ui.show(target.getBoundingClientRect(), info.original);
-      else ui.hide();
-    }, 500);
-  });
-
-  document.addEventListener("mouseout", () => {
-    if (!engine) return;
-    if (tipTimer) clearTimeout(tipTimer);
-    ui.hide();
-  });
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || msg.t !== "CMD") return false;
@@ -114,7 +91,6 @@
     if (prev.mode !== next.mode || prev.targetLang !== next.targetLang) {
       if (engine.isActive()) engine.start();
     }
-    if (next.hoverOriginal === false) ui.hide();
   });
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });

@@ -16,8 +16,6 @@ window.EZ = window.EZ || {};
     blacklist: [],
     autoTranslateHosts: [],
     scope: "all",
-    hoverOriginal: true,
-    idleFillMaxChars: 20000,
     flashHighlight: true,
   };
 
@@ -26,6 +24,7 @@ window.EZ = window.EZ || {};
     let settings = { ...DEFAULTS };
     const stats = {
       status: "idle",
+      model: "",
       total: 0,
       rawTotal: 0,
       stale: 0,
@@ -435,6 +434,7 @@ window.EZ = window.EZ || {};
         }
       }
       stats.requests++;
+      if (msg.model) stats.model = msg.model;
       if (msg.tokensIn) stats.tokensIn += msg.tokensIn;
       if (msg.tokensOut) stats.tokensOut += msg.tokensOut;
       stats.error = null;
@@ -816,21 +816,6 @@ window.EZ = window.EZ || {};
       updateStatus();
     }
 
-    function lookupOriginal(el) {
-      let node = el;
-      while (node && node !== document.body) {
-        const unit = unitMap.get(node);
-        if (unit && unit.state === "done") {
-          const original = unit.segs.map((s) => s.raw.trim()).filter(Boolean).join(" ");
-          const translated = unit.segs.map((s) => s.translated || "").join(" ").trim();
-          if (original && translated && original !== translated) return { original, translated };
-          return null;
-        }
-        node = node.parentElement;
-      }
-      return null;
-    }
-
     function restore() {
       for (const w of writes) {
         if (w.node.isConnected) {
@@ -890,7 +875,6 @@ window.EZ = window.EZ || {};
       retry,
       restore,
       reapply,
-      lookupOriginal,
       loadSettings,
       getState: pickState,
       get settings() { return settings; },

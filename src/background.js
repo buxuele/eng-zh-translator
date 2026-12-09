@@ -12,19 +12,29 @@ import {
   originPatternOf,
   formatDuration,
 } from "./shared/config.js";
-import { getDevConfigKey } from "./shared/dev_key.js";
+import { buildTargets, requestExtras } from "./shared/config.js";
+import { getDevKeys } from "./shared/dev_key.js";
 
 const settings = { ...DEFAULTS };
-let devApiKey = "";
+let devKeys = { openrouter: "", nvidia: "", general: "" };
 const settingsReady = (async () => {
-  devApiKey = await getDevConfigKey();
+  devKeys = await getDevKeys();
   const stored = await chrome.storage.local.get("settings");
   if (stored.settings) Object.assign(settings, stored.settings);
-  if (!settings.apiKey && devApiKey) settings.apiKey = devApiKey;
 })();
 
-function apiKeyOf() {
-  return settings.apiKey || devApiKey || "";
+// 每个服务商用各自密钥，没填时回落到 .env 注入的默认值。
+function keyForTarget(target) {
+  if (target.apiKey) return target.apiKey;
+  if (target.id === "openrouter") return devKeys.openrouter;
+  if (target.id === "nvidia") return devKeys.nvidia;
+  return devKeys.general;
+}
+
+function activeTargets() {
+  return buildTargets(settings)
+    .map((target) => ({ ...target, apiKey: keyForTarget(target) }))
+    .filter((target) => target.apiKey);
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -287,8 +297,8 @@ function releaseSlot() {
   if (next) next();
 }
 
-function apiUrl() {
-  return (settings.baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, "") + "/chat/completions";
+function apiUrl(target) {
+  return `${target.baseUrl}/chat/completions`;
 }
 
 class ApiError extends Error {
@@ -411,8 +421,8 @@ function describeFailure(err) {
   };
 }
 
-async function assertEndpointPermission() {
-  const origin = originPatternOf(apiUrl());
+async function assertEndpointPermission(target) {
+  const origin = originPatternOf(target.baseUrl);
   if (!origin || !chrome.permissions?.contains) return;
   const granted = await chrome.permissions.contains({ origins: [origin] });
   if (!granted) throw new ApiError(0, "", null, "permission");
@@ -426,28 +436,26 @@ function hostOfUrl(url) {
   }
 }
 
-async function streamCompletion(segments, signal, onSegment) {
-  const key = apiKeyOf();
-  if (!key) throw new ApiError(0, "", null, "config");
-  await assertEndpointPermission();
+async function streamCompletion(target, segments, signal, onSegment) {
+  await assertEndpointPermission(target);
 
   const body = {
-    model: settings.model,
+    model: target.model,
     messages: [
       { role: "system", content: buildSystemPrompt(settings.targetLang) },
       { role: "user", content: buildUserMessage(segments) },
     ],
     temperature: Number(settings.temperature),
-    max_completion_tokens: Number(settings.maxTokens),
+    max_tokens: Number(settings.maxTokens),
     top_p: Number(settings.topP),
-    reasoning_effort: settings.reasoningEffort,
     stream: true,
+    ...requestExtras(target, settings),
   };
 
   const started = Date.now();
-  const res = await fetch(apiUrl(), {
+  const res = await fetch(apiUrl(target), {
     method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${target.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal,
   });
@@ -494,9 +502,9 @@ async function streamCompletion(segments, signal, onSegment) {
   return { usage, finishReason, firstContentAt, ms: Date.now() - started };
 }
 
-async function translateBatch(segments, signal, onSegment, onWait) {
+async function translateBatch(target, segments, signal, onSegment, onWait) {
   const estimate = estimateTokens(segments);
-  for (let attempt = 1; attempt <= 4; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     const wait = quotaWaitFor(estimate);
     if (wait > 0) {
       onWait?.(wait);
@@ -505,11 +513,11 @@ async function translateBatch(segments, signal, onSegment, onWait) {
     onWait?.(0);
     await acquireSlot();
     try {
-      const out = await streamCompletion(segments, signal, onSegment);
+      const out = await streamCompletion(target, segments, signal, onSegment);
       return out;
     } catch (err) {
       if (err.name === "AbortError") throw err;
-      if (!(err instanceof ApiError) || !err.retryable || attempt === 4) throw err;
+      if (!(err instanceof ApiError) || !err.retryable || attempt === 3) throw err;
       if (err.retryAfter > 45000) throw err;
       const backoff = Math.min(err.retryAfter || 1500 * attempt, 45000);
       if (err.status === 429) quotaWaitUntil = Date.now() + backoff;
@@ -519,6 +527,34 @@ async function translateBatch(segments, signal, onSegment, onWait) {
       releaseSlot();
     }
   }
+}
+
+// 按目标顺序故障转移：密钥无效、地区限制、限流到头都换下一个模型。
+async function runWithFailover(segments, signal, onSegment, onWait) {
+  await settingsReady;
+  const targets = activeTargets();
+  if (!targets.length) throw new ApiError(0, "", null, "config");
+  let lastError = null;
+  const tried = [];
+  for (const target of targets) {
+    signal?.throwIfAborted?.();
+    try {
+      const out = await translateBatch(target, segments, signal, onSegment, onWait);
+      return { ...out, model: target.model, provider: target.label };
+    } catch (err) {
+      if (err.name === "AbortError") throw err;
+      lastError = err;
+      tried.push(target.model);
+      if (!(err instanceof ApiError)) throw err;
+      if (err.status === 0 && err.kind === "config") continue;
+      // 4xx 里只有限流值得换模型，其余多半是请求本身的问题
+      if (err.status >= 400 && err.status < 500 && err.status !== 429) {
+        if (tried.length >= 2) break;
+      }
+    }
+  }
+  if (lastError instanceof ApiError) lastError.triedModels = tried;
+  throw lastError;
 }
 
 async function handleBatch(port, msg, signal) {
@@ -540,9 +576,9 @@ async function handleBatch(port, msg, signal) {
   }
   const segments = msg.segs;
   const lang = msg.lang || settings.targetLang;
-  const model = settings.model;
 
-  const keys = segments.map((s) => cacheKeyFor(s, lang, model));
+  // 缓存与具体模型无关：故障转移后同一个句子换模型也不会重复请求。
+  const keys = segments.map((s) => cacheKeyFor(s, lang));
   const hits = {};
   const missIndexes = [];
   const missSeen = new Map();
@@ -588,13 +624,19 @@ async function handleBatch(port, msg, signal) {
   let finishReason = null;
   let failed = 0;
 
+  let usedModel = "";
+  let usedProvider = "";
   const runChunk = (texts, idxMap) =>
-    translateBatch(
+    runWithFailover(
       texts,
       signal,
       (localIdx, text) => onSegment(idxMap[localIdx], text),
       (waitMs) => port.postMessage({ t: MSG.RATE, id: msg.id, waitMs, remainingTokens: rate.remainingTokens, limitTokens: rate.limitTokens }),
-    );
+    ).then((out) => {
+      usedModel = out.model || usedModel;
+      usedProvider = out.provider || usedProvider;
+      return out;
+    });
 
   let error = null;
   let pendingTexts = uniqueTexts;
@@ -655,6 +697,8 @@ async function handleBatch(port, msg, signal) {
     reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? null,
     finishReason,
     truncated: finishReason === "length",
+    model: usedModel,
+    provider: usedProvider,
     rate: { remainingTokens: rate.remainingTokens, limitTokens: rate.limitTokens, resetAt: rate.resetTokensAt },
   });
 }
@@ -662,10 +706,9 @@ async function handleBatch(port, msg, signal) {
 async function handleCacheLookup(port, msg) {
   await ensureCache();
   const lang = msg.lang || settings.targetLang;
-  const model = settings.model;
   const hits = {};
   for (let i = 0; i < msg.segs.length; i++) {
-    const found = cacheGet(cacheKeyFor(msg.segs[i], lang, model));
+    const found = cacheGet(cacheKeyFor(msg.segs[i], lang));
     if (found !== null) hits[i] = found;
   }
   port.postMessage({ t: MSG.HITS, id: msg.id, hits });
@@ -723,26 +766,8 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.t) return false;
-  if (msg.t === MSG.MODELS) {
-    settingsReady.then(async () => {
-      if (!apiKeyOf()) return sendResponse({ ok: false, message: "尚未配置密钥，请先填写 Groq 密钥。" });
-      try {
-        await assertEndpointPermission();
-        const res = await fetch((settings.baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, "") + "/models", {
-          headers: { Authorization: `Bearer ${apiKeyOf()}` },
-        });
-        const text = await res.text();
-        if (!res.ok) {
-          const info = describeFailure(new ApiError(res.status, text, res.headers));
-          return sendResponse({ ok: false, message: info.message, detail: info.detail });
-        }
-        const ids = JSON.parse(text).data.map((m) => m.id).filter((id) => !/whisper|orpheus|prompt-guard|safeguard/.test(id));
-        sendResponse({ ok: true, models: ids });
-      } catch (err) {
-        const info = describeFailure(err);
-        sendResponse({ ok: false, message: info.message, detail: info.detail });
-      }
-    });
+  if (msg.t === "READY") {
+    settingsReady.then(() => sendResponse({ ok: activeTargets().length > 0 }));
     return true;
   }
   if (msg.t === MSG.TEST) {
@@ -750,10 +775,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const t0 = Date.now();
       let got = "";
       try {
-        await streamCompletion([msg.text || "Hello world, this is a live connection test."], undefined, (i, text) => {
+        const targets = activeTargets();
+        if (!targets.length) {
+          sendResponse({ ok: false, message: "尚未配置任何服务商密钥。" });
+          return;
+        }
+        const target = targets[0];
+        await streamCompletion(target, [msg.text || "Hello world, this is a live connection test."], undefined, (i, text) => {
           got = text;
         });
-        sendResponse({ ok: true, ms: Date.now() - t0, text: got, rate: { remainingTokens: rate.remainingTokens, limitTokens: rate.limitTokens } });
+        sendResponse({
+          ok: true,
+          ms: Date.now() - t0,
+          text: got,
+          model: target.model,
+          rate: { remainingTokens: rate.remainingTokens, limitTokens: rate.limitTokens },
+        });
       } catch (err) {
         const info = describeFailure(err);
         sendResponse({ ok: false, ms: Date.now() - t0, message: info.message, detail: info.detail, code: info.code });

@@ -1,22 +1,38 @@
-import { DEFAULTS, LANGS, MSG, MODEL_PRESETS, parseBlacklist, originPatternOf, formatBytes } from "./shared/config.js";
-import { getDevConfigKey } from "./shared/dev_key.js";
+import { DEFAULTS, ENDPOINT_DEFAULTS, LANGS, MSG, parseBlacklist, formatBytes } from "./shared/config.js";
+import { getDevKeys } from "./shared/dev_key.js";
 
 const $ = (id) => document.getElementById(id);
 let settings = { ...DEFAULTS };
 let saveTimer = null;
-let devKey = "";
+let devKeys = { openrouter: "", nvidia: "" };
 
 const NUMERIC = ["prefetchScreens", "batchSegments", "batchChars", "concurrency", "maxTokens", "temperature", "cacheLimit", "cacheMaxMB", "cacheTtlDays", "idleFillMaxChars"];
-const BOOLEAN = ["flashHighlight", "hoverOriginal"];
-const PRESET_OF = (model) => {
-  const hit = MODEL_PRESETS.find((item) => item.model && item.model === model);
-  return hit ? hit.id : "custom";
-};
+const BOOLEAN = ["flashHighlight"];
+const PROVIDERS = ["openrouter", "nvidia"];
 
-function flashSaved(text, cls) {
+function endpoints() {
+  const list = Array.isArray(settings.endpoints) ? settings.endpoints : [];
+  return PROVIDERS.map((id) => {
+    const preset = ENDPOINT_DEFAULTS.find((item) => item.id === id);
+    const found = list.find((item) => item.id === id);
+    return {
+      id,
+      label: (found && found.label) || preset.label,
+      baseUrl: (found && found.baseUrl) || preset.baseUrl,
+      apiKey: (found && found.apiKey) || "",
+      models: (found && Array.isArray(found.models) && found.models.length ? found.models : preset.models).slice(),
+    };
+  });
+}
+
+function writeEndpoints(next) {
+  settings.endpoints = next;
+}
+
+function flashSaved(text) {
   const el = $("saveState");
   el.textContent = text;
-  el.className = "chip" + (cls ? " " + cls : "");
+  el.className = "chip";
 }
 
 async function save() {
@@ -44,17 +60,23 @@ function fillSelect(sel, items, value) {
 }
 
 function render() {
-  $("apiKey").value = settings.apiKey || devKey || "";
-  $("baseUrl").value = settings.baseUrl;
-  fillSelect($("model"), [], settings.model);
+  const list = endpoints();
+  const openrouter = list.find((item) => item.id === "openrouter");
+  const nvidia = list.find((item) => item.id === "nvidia");
+  $("openrouterKey").value = openrouter.apiKey;
+  $("nvidiaKey").value = nvidia.apiKey;
+  $("openrouterKey").placeholder = devKeys.openrouter ? "留空则使用 .env 里的密钥" : "sk-or-v1-...";
+  $("nvidiaKey").placeholder = devKeys.nvidia ? "留空则使用 .env 里的密钥" : "nvapi-...";
+  $("openrouterModels").value = openrouter.models.join("\n");
+  $("nvidiaModels").value = nvidia.models.join("\n");
+
   fillSelect($("targetLang"), LANGS.map((l) => ({ value: l.id, label: l.label })), settings.targetLang);
   $("mode").value = settings.mode;
   $("scope").value = settings.scope || "all";
-  $("reasoningEffort").value = settings.reasoningEffort;
   $("idleFill").value = settings.idleFill === true ? "on" : settings.idleFill === false ? "off" : settings.idleFill;
+  $("reasoning").value = settings.reasoning || "off";
   $("blacklist").value = Array.isArray(settings.blacklist) ? settings.blacklist.join("\n") : "";
   $("autoTranslate").value = Array.isArray(settings.autoTranslateHosts) ? settings.autoTranslateHosts.join("\n") : "";
-  $("preset").value = PRESET_OF(settings.model);
   updateBlacklistState();
   updateAutoState();
   for (const key of BOOLEAN) $(key).checked = !!settings[key];
@@ -85,48 +107,54 @@ function updateAutoState() {
   el.className = invalid.length ? "result err" : "result ok";
 }
 
-async function refreshPermission() {
-  const el = $("permState");
-  const origin = originPatternOf(settings.baseUrl);
-  if (!origin) {
-    el.textContent = "接口地址无效，仅支持 http 或 https";
-    el.className = "result err";
-    return;
-  }
-  if (!chrome.permissions || !chrome.permissions.contains) {
-    el.textContent = "当前浏览器不支持权限查询";
-    el.className = "result";
-    return;
-  }
-  const granted = await chrome.permissions.contains({ origins: [origin] });
-  el.textContent = granted ? `已授权 ${origin}` : `未授权 ${origin}`;
-  el.className = granted ? "result ok" : "result err";
+function setKey(id, value) {
+  const list = endpoints();
+  const hit = list.find((item) => item.id === id);
+  hit.apiKey = value.trim();
+  writeEndpoints(list);
+}
+
+function setModels(id, text) {
+  const list = endpoints();
+  const hit = list.find((item) => item.id === id);
+  hit.models = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  writeEndpoints(list);
+}
+
+function wireKeyToggle(buttonId, inputId) {
+  $(buttonId).addEventListener("click", () => {
+    const input = $(inputId);
+    const showing = input.type === "text";
+    input.type = showing ? "password" : "text";
+    $(buttonId).textContent = showing ? "显示" : "隐藏";
+  });
 }
 
 function wire() {
-  $("apiKey").addEventListener("input", () => { settings.apiKey = $("apiKey").value.trim(); scheduleSave(); });
-  $("baseUrl").addEventListener("input", () => {
-    settings.baseUrl = $("baseUrl").value.trim();
-    scheduleSave();
-    refreshPermission();
-  });
-  $("model").addEventListener("change", () => {
-    settings.model = $("model").value;
-    $("preset").value = PRESET_OF(settings.model);
+  wireKeyToggle("showOpenrouter", "openrouterKey");
+  wireKeyToggle("showNvidia", "nvidiaKey");
+
+  $("openrouterKey").addEventListener("input", () => {
+    setKey("openrouter", $("openrouterKey").value);
     scheduleSave();
   });
-  $("preset").addEventListener("change", () => {
-    const preset = MODEL_PRESETS.find((item) => item.id === $("preset").value);
-    if (preset && preset.model) {
-      settings.model = preset.model;
-      fillSelect($("model"), [], settings.model);
-      scheduleSave();
-    }
+  $("nvidiaKey").addEventListener("input", () => {
+    setKey("nvidia", $("nvidiaKey").value);
+    scheduleSave();
   });
+  $("openrouterModels").addEventListener("input", () => {
+    setModels("openrouter", $("openrouterModels").value);
+    scheduleSave();
+  });
+  $("nvidiaModels").addEventListener("input", () => {
+    setModels("nvidia", $("nvidiaModels").value);
+    scheduleSave();
+  });
+
   $("targetLang").addEventListener("change", () => { settings.targetLang = $("targetLang").value; scheduleSave(); });
   $("mode").addEventListener("change", () => { settings.mode = $("mode").value; scheduleSave(); });
   $("scope").addEventListener("change", () => { settings.scope = $("scope").value; scheduleSave(); });
-  $("reasoningEffort").addEventListener("change", () => { settings.reasoningEffort = $("reasoningEffort").value; scheduleSave(); });
+  $("reasoning").addEventListener("change", () => { settings.reasoning = $("reasoning").value; scheduleSave(); });
   $("idleFill").addEventListener("change", () => { settings.idleFill = $("idleFill").value; scheduleSave(); });
   for (const key of BOOLEAN) $(key).addEventListener("change", () => { settings[key] = $(key).checked; scheduleSave(); });
   for (const key of NUMERIC) {
@@ -151,50 +179,9 @@ function wire() {
     scheduleSave();
   });
 
-  $("grantHost").addEventListener("click", async () => {
-    const el = $("permState");
-    const origin = originPatternOf(settings.baseUrl);
-    if (!origin) {
-      el.textContent = "接口地址无效，仅支持 http 或 https";
-      el.className = "result err";
-      return;
-    }
-    try {
-      const granted = await chrome.permissions.request({ origins: [origin] });
-      el.textContent = granted ? `已授权 ${origin}` : `未授权 ${origin}，自定义接口将无法访问`;
-      el.className = granted ? "result ok" : "result err";
-    } catch (err) {
-      el.textContent = `授权失败：${err && err.message ? err.message : err}`;
-      el.className = "result err";
-    }
-    refreshPermission();
-  });
-
-  $("toggleKey").addEventListener("click", () => {
-    const input = $("apiKey");
-    const showing = input.type === "text";
-    input.type = showing ? "password" : "text";
-    $("toggleKey").textContent = showing ? "显示" : "隐藏";
-  });
-
-  $("loadModels").addEventListener("click", async () => {
-    const el = $("testResult");
-    el.textContent = "正在拉取模型列表";
-    el.className = "result";
-    const res = await chrome.runtime.sendMessage({ t: MSG.MODELS });
-    if (!res || !res.ok) {
-      el.textContent = `拉取失败：${res ? res.message : "扩展无响应"}${res && res.detail ? `（接口原文：${res.detail}）` : ""}`;
-      el.className = "result err";
-      return;
-    }
-    fillSelect($("model"), res.models.map((m) => ({ value: m, label: m })), settings.model);
-    el.textContent = `已拉取 ${res.models.length} 个模型`;
-    el.className = "result ok";
-  });
-
   $("test").addEventListener("click", async () => {
     const el = $("testResult");
-    el.textContent = "正在请求真实接口";
+    el.textContent = "正在请求首选模型";
     el.className = "result";
     const res = await chrome.runtime.sendMessage({ t: MSG.TEST, text: "The extension streams translations while you scroll." });
     if (!res || !res.ok) {
@@ -202,7 +189,7 @@ function wire() {
       el.className = "result err";
       return;
     }
-    el.textContent = `成功，用时 ${res.ms} 毫秒，返回：${res.text}`;
+    el.textContent = `成功，${res.model}，用时 ${res.ms} 毫秒，返回：${res.text}`;
     el.className = "result ok";
     refreshStats();
   });
@@ -222,10 +209,9 @@ function wire() {
   });
 
   $("reset").addEventListener("click", async () => {
-    settings = { ...DEFAULTS, apiKey: settings.apiKey };
+    settings = { ...DEFAULTS };
     render();
     await save();
-    refreshPermission();
   });
 }
 
@@ -244,14 +230,13 @@ async function refreshStats() {
 }
 
 async function init() {
-  devKey = await getDevConfigKey();
+  devKeys = await getDevKeys();
   const stored = await chrome.storage.local.get("settings");
   settings = { ...DEFAULTS, ...(stored.settings || {}) };
   render();
   wire();
   flashSaved("已保存");
   await refreshStats();
-  await refreshPermission();
 }
 
 init();

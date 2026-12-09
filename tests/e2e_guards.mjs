@@ -27,16 +27,16 @@ function check(name, ok, detail) {
 }
 
 // 与 src/shared/config.js 的 cacheKeyFor 保持一致，用来预置过期缓存。
-function cacheKeyFor(text, lang, model) {
+function cacheKeyFor(text, lang) {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     h ^= text.charCodeAt(i);
     h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
   }
-  return `v1|${lang}|${model}|${h.toString(36)}|${text.length}`;
+  return `v2|${lang}|${h.toString(36)}|${text.length}`;
 }
 
-const mock = { mode: "ok", requests: 0, log: [] };
+const mock = { mode: "ok", requests: 0, log: [], models: [] };
 const mockServer = http.createServer((req, res) => {
   if (req.url.startsWith("/stats")) {
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(mock));
@@ -70,8 +70,11 @@ const mockServer = http.createServer((req, res) => {
       return;
     }
     let segments = [];
+    let model = "";
     try {
       const payload = JSON.parse(body);
+      model = String(payload.model || "");
+      mock.models.push(model);
       const user = payload.messages.find((m) => m.role === "user").content;
       segments = user.split("\n").filter(Boolean).map((line) => {
         const tab = line.indexOf("\t");
@@ -79,6 +82,10 @@ const mockServer = http.createServer((req, res) => {
       });
     } catch {
       segments = [];
+    }
+    if (model.startsWith("broken/")) {
+      res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "Invalid API Key" } }));
+      return;
     }
     res.writeHead(200, {
       "content-type": "text/event-stream",
@@ -423,21 +430,11 @@ check("选中文本不会发起接口请求", mock.requests === requestsBeforeSe
 await page.evaluate(() => {
   const target = [...document.querySelectorAll(".para")].find((el) => /译\d+：/.test(el.textContent));
   target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+  target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
 });
-await page.waitForTimeout(700);
-const tipInfo = await page.evaluate(() => {
-  const host = document.querySelector("[data-ez]");
-  const tip = host && host.shadowRoot.querySelector(".tip");
-  return { show: !!tip, text: tip ? tip.textContent.slice(0, 40) : "" };
-});
-check("悬停译文显示原句", tipInfo.show && /原文/.test(tipInfo.text), JSON.stringify(tipInfo));
-await page.evaluate(() => {
-  document.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
-});
-await page.waitForTimeout(300);
-const tipGone = await page.evaluate(() => document.querySelectorAll("[data-ez]").length);
-check("移开鼠标后浮层立即移除", tipGone === 0, `浮层 ${tipGone} 个`);
-await page.screenshot({ path: path.join(SHOT_DIR, "19-悬停原文.png") });
+await page.waitForTimeout(900);
+const hoverOverlays = await page.evaluate(() => document.querySelectorAll("[data-ez]").length);
+check("鼠标移到译文上不弹出任何浮层", hoverOverlays === 0, `浮层 ${hoverOverlays} 个`);
 
 const autoPage = await ctx.newPage();
 watch(autoPage, "白名单页");
@@ -463,6 +460,36 @@ const articleView = await articlePage.evaluate(() => ({
   outer: document.getElementById("outer").textContent,
 }));
 check("仅正文范围只译正文", /译\d+：/.test(articleView.inner) && !/译\d+：/.test(articleView.outer), `正文「${articleView.inner.slice(0, 24)}」，页脚「${articleView.outer.slice(0, 24)}」`);
+
+const failPage = await ctx.newPage();
+watch(failPage, "故障转移页");
+const failUrl = `http://127.0.0.1:${PAGE_PORT}/article_page.html`;
+await setSettings({
+  apiKey: "",
+  baseUrl: "",
+  model: "",
+  scope: "all",
+  endpoints: [
+    {
+      id: "openrouter",
+      label: "OpenRouter",
+      baseUrl: `http://127.0.0.1:${MOCK_PORT}/openai/v1`,
+      apiKey: "mock-key",
+      models: ["broken/one", "good/two"],
+    },
+  ],
+});
+await failPage.goto(failUrl, { waitUntil: "domcontentloaded" });
+await failPage.waitForTimeout(500);
+await send("translate", failUrl);
+const failState = await waitFor(async () => {
+  const now = await send("status", failUrl);
+  return now && now.state && now.state.done > 0 ? now.state : null;
+}, 12000, 300);
+check("首选模型失败自动切下一个", !!failState && failState.failed === 0, failState ? `已译 ${failState.done}，失败 ${failState.failed}` : "未完成");
+check("状态里记录实际使用的模型", !!failState && failState.model === "good/two", failState ? `实际模型 ${failState.model}` : "无");
+check("两个模型都按顺序尝试过", mock.models.includes("broken/one") && mock.models.includes("good/two"), JSON.stringify(mock.models.slice(-4)));
+await failPage.close();
 
 mock.mode = "401";
 await extMessage({ t: "CLEAR_CACHE" });
@@ -513,7 +540,7 @@ await ctx.close();
 console.log("用例五：缓存过期");
 const ttlSession = await launch(".guards_ttl_profile");
 const ttlSwEval = swEvalFactory(ttlSession);
-const seedKey = `t|${cacheKeyFor(TTL_TEXT, "简体中文", "mock-model")}`;
+const seedKey = `t|${cacheKeyFor(TTL_TEXT, "简体中文")}`;
 await ttlSwEval(async ({ baseUrl, key }) => {
   const stored = await chrome.storage.local.get("settings");
   await chrome.storage.local.set({

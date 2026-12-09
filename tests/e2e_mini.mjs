@@ -18,7 +18,11 @@ const env = Object.fromEntries(
 );
 fs.writeFileSync(
   path.join(ROOT, "src", "dev_config.json"),
-  JSON.stringify({ _note: "快速回归生成", apiKey: env.GROQ_API_KEY }, null, 2) + "\n",
+  JSON.stringify(
+    { _note: "测试生成", openrouterApiKey: env.OPENROUTER_API_KEY || "", nvidiaApiKey: env.NVIDIA_API_KEY || "" },
+    null,
+    2,
+  ) + "\n",
 );
 fs.rmSync(path.join(ROOT, ".mini_profile"), { recursive: true, force: true });
 fs.mkdirSync(SHOT_DIR, { recursive: true });

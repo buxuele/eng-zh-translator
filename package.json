@@ -1,6 +1,6 @@
 {
   "name": "eng-zh-page-translator",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "像谷歌翻译一样整页翻译英文网页的 Chrome 扩展，跟随滚动流式翻译，基于 Groq 的 gpt-oss 模型。",
   "type": "module",
@@ -13,7 +13,7 @@
     "test:scroll": "E2E_FIXTURE=scroll_page.html E2E_PORT=8795 E2E_PROFILE=.scroll_profile node tests/e2e_translate.mjs",
     "test:throttle": "node tests/e2e_throttle.mjs",
     "test:real": "node tests/e2e_real_site.mjs",
-    "probe": "node tests/probe_groq.mjs && node tests/probe_limits.mjs && node tests/probe_hardcases.mjs",
+    "probe": "node tests/probe_openrouter.mjs",
     "icons": "./tools/build_icons.sh"
   },
   "devDependencies": {

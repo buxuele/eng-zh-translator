@@ -1,5 +1,5 @@
 import { DEFAULTS, LANGS, MSG, formatDuration, hostMatchesBlacklist, normalizeDomain } from "./shared/config.js";
-import { getDevConfigKey } from "./shared/dev_key.js";
+import { getDevKeys } from "./shared/dev_key.js";
 
 const $ = (id) => document.getElementById(id);
 let settings = { ...DEFAULTS };
@@ -9,7 +9,7 @@ let polling = null;
 let host = "";
 let lastState = null;
 let rawOpen = false;
-let devKey = "";
+let devKeys = { openrouter: "", nvidia: "" };
 
 function chip(text, cls) {
   const el = $("chip");
@@ -113,6 +113,7 @@ function renderState(state) {
     return;
   }
 
+  if (state.model) $("keyState").textContent = `当前 · ${state.model}`;
   renderStats(state);
   renderError(state);
 
@@ -171,9 +172,19 @@ async function refresh() {
   renderState(await ask("status"));
 }
 
+function configuredModels() {
+  const endpoints = Array.isArray(settings.endpoints) ? settings.endpoints : [];
+  for (const endpoint of endpoints) {
+    const hasKey = !!endpoint.apiKey || !!(devKeys[endpoint.id] || "");
+    const models = (endpoint.models || []).filter(Boolean);
+    if (hasKey && models.length) return models[0];
+  }
+  return "";
+}
+
 function renderKeyState() {
-  const ok = !!(settings.apiKey || devKey);
-  $("keyState").textContent = ok ? `密钥已配置 · ${settings.model}` : "密钥未配置";
+  const model = configuredModels();
+  $("keyState").textContent = model ? `已配置 · ${model}` : "密钥未配置";
 }
 
 function renderSiteToggles() {
@@ -218,7 +229,7 @@ async function primaryAction() {
   const res = await ask("translate");
   if (!res) {
     await chrome.scripting
-      .executeScript({ target: { tabId: tab.id }, files: ["src/content/protocol.js", "src/content/collect.js", "src/content/ui.js", "src/content/engine.js", "src/content/main.js"] })
+      .executeScript({ target: { tabId: tab.id }, files: ["src/content/protocol.js", "src/content/collect.js", "src/content/engine.js", "src/content/main.js"] })
       .catch(() => {});
     await new Promise((r) => setTimeout(r, 150));
     await ask("translate");
@@ -227,7 +238,7 @@ async function primaryAction() {
 }
 
 async function init() {
-  devKey = await getDevConfigKey();
+  devKeys = await getDevKeys();
   const stored = await chrome.storage.local.get("settings");
   settings = { ...DEFAULTS, ...(stored.settings || {}) };
   fillLangs();

@@ -14,44 +14,25 @@
       </header>
 
       <section>
-        <h2>接口</h2>
+        <h2>密钥</h2>
         <div class="field">
-          <label for="apiKey">Groq 密钥</label>
+          <label for="openrouterKey">OpenRouter 密钥</label>
           <div class="inline">
-            <input id="apiKey" type="password" placeholder="gsk_..." autocomplete="off" />
-            <button id="toggleKey" class="ghost" type="button">显示</button>
+            <input id="openrouterKey" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+            <button id="showOpenrouter" class="ghost" type="button">显示</button>
           </div>
         </div>
         <div class="field">
-          <label for="baseUrl">接口地址</label>
-          <input id="baseUrl" type="text" />
-        </div>
-        <div class="field">
-          <label>接口域名授权</label>
+          <label for="nvidiaKey">NVIDIA NIM 密钥</label>
           <div class="inline">
-            <button id="grantHost" class="ghost" type="button">授权当前接口域名</button>
-            <span id="permState" class="result">读取中</span>
-          </div>
-        </div>
-        <div class="field">
-          <label for="preset">模型档位</label>
-          <select id="preset">
-            <option value="quality">质量优先，gpt-oss-120b</option>
-            <option value="fast">速度优先，gpt-oss-20b</option>
-            <option value="custom">自定义模型</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="model">模型</label>
-          <div class="inline">
-            <select id="model"></select>
-            <button id="loadModels" class="ghost" type="button">拉取列表</button>
+            <input id="nvidiaKey" type="password" placeholder="nvapi-..." autocomplete="off" />
+            <button id="showNvidia" class="ghost" type="button">显示</button>
           </div>
         </div>
         <div class="field">
           <label>连接测试</label>
           <div class="inline">
-            <button id="test" type="button">测试连接</button>
+            <button id="test" type="button">测试首选模型</button>
             <span id="testResult" class="result">尚未测试</span>
           </div>
         </div>
@@ -59,6 +40,29 @@
           <label>限流状态</label>
           <span id="rateState" class="result">暂无数据</span>
         </div>
+        <p class="hint">密钥留空时使用 .env 注入的默认值。请求先走 OpenRouter 的模型顺序，全部失败再切 NVIDIA NIM。</p>
+      </section>
+
+      <section>
+        <h2>模型顺序</h2>
+        <div class="field column">
+          <label for="openrouterModels">OpenRouter 模型</label>
+          <textarea id="openrouterModels" rows="4" placeholder="一行一个模型，按顺序尝试"></textarea>
+        </div>
+        <div class="field column">
+          <label for="nvidiaModels">NVIDIA NIM 模型</label>
+          <textarea id="nvidiaModels" rows="3" placeholder="一行一个模型，按顺序尝试"></textarea>
+        </div>
+        <div class="field">
+          <label for="reasoning">思考模式</label>
+          <select id="reasoning">
+            <option value="off">关闭，最快</option>
+            <option value="low">低</option>
+            <option value="medium">中</option>
+            <option value="high">高</option>
+          </select>
+        </div>
+        <p class="hint">翻译任务关闭思考更快。开启后首字延迟明显增加，但长难句质量更稳。</p>
       </section>
 
       <section>
@@ -98,10 +102,6 @@
           <input id="prefetchScreens" type="number" min="1" max="8" step="1" />
         </div>
         <div class="field">
-          <label>悬停看原文</label>
-          <label class="switch"><input id="hoverOriginal" type="checkbox" /><span>鼠标停在译文上显示原句</span></label>
-        </div>
-        <div class="field">
           <label>流式高亮</label>
           <label class="switch"><input id="flashHighlight" type="checkbox" /><span>新译文淡入高亮</span></label>
         </div>
@@ -128,14 +128,6 @@
         <div class="field">
           <label for="temperature">温度</label>
           <input id="temperature" type="number" min="0" max="2" step="0.1" />
-        </div>
-        <div class="field">
-          <label for="reasoningEffort">思考强度</label>
-          <select id="reasoningEffort">
-            <option value="low">低，最快</option>
-            <option value="medium">中</option>
-            <option value="high">高</option>
-          </select>
         </div>
       </section>
 

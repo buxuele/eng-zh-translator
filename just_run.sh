@@ -10,7 +10,7 @@ PROFILE_DIR="$PWD/.chrome_profile"
 PAGE="file://$EXT_DIR/tests/fixtures/sample_page.html"
 
 if [ ! -f .env ]; then
-  echo "缺少 .env，请先复制 .env.example 并填入 GROQ_API_KEY。"
+  echo "缺少 .env，请先复制 .env.example 并填入 OPENROUTER_API_KEY。"
   exit 1
 fi
 
@@ -18,8 +18,8 @@ set -a
 source .env
 set +a
 
-if [ -z "$GROQ_API_KEY" ]; then
-  echo ".env 里没有 GROQ_API_KEY。"
+if [ -z "$OPENROUTER_API_KEY" ] && [ -z "$NVIDIA_API_KEY" ]; then
+  echo ".env 里至少需要一个密钥：OPENROUTER_API_KEY 或 NVIDIA_API_KEY。"
   exit 1
 fi
 
@@ -27,7 +27,8 @@ KEY_FILE="src/dev_config.json"
 cat > "$KEY_FILE" <<EOF
 {
   "_note": "由 just_run.sh 依据 .env 生成，已被 .gitignore 忽略，请勿把真实密钥提交到任何仓库。",
-  "apiKey": "$GROQ_API_KEY"
+  "openrouterApiKey": "$OPENROUTER_API_KEY",
+  "nvidiaApiKey": "$NVIDIA_API_KEY"
 }
 EOF
 echo "已依据 .env 写入 $KEY_FILE"
